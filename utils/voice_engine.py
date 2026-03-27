@@ -9,12 +9,18 @@ import sys
 import time
 import threading
 
-MODEL_DIR = "./model"
+def _base_dir():
+    if hasattr(sys, '_MEIPASS'):
+        return sys._MEIPASS
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+MODEL_DIR = os.path.join(_base_dir(), "model")
 TOKENS_FILE = os.path.join(MODEL_DIR, "tokens.txt")
 
 # 全局模型缓存
 _recognizer = None
 _token_set = None
+_last_error = ""
 
 def _load_model():
     """单例模式加载模型"""
@@ -93,13 +99,14 @@ class VoiceSession:
     3. ... 录音中 ...
     4. result = session.stop() (在 released 事件中调用，会阻塞直到处理完成)
     """
-    def __init__(self):
+    def __init__(self, device=None):
         if not _load_model():
             raise RuntimeError("模型加载失败，无法开始录音")
-        
+
         self.stream_obj = None
         self.audio_stream = None
         self.is_recording = False
+        self.device = device
         self._last_text = ""
         self._lock = threading.Lock()
 
@@ -109,6 +116,30 @@ class VoiceSession:
         self.max_gain = 8.0           # 最大增益倍数 (防止噪音爆炸)
         self.smoothing_factor = 0.1   # 平滑系数，防止增益突变
         self.current_gain = 1.0       # 当前实际使用的增益值
+
+    def _describe_audio_error(self, exc):
+        msg = str(exc).strip() or exc.__class__.__name__
+        lower = msg.lower()
+
+        try:
+            inputs = [d for d in sd.query_devices() if d.get("max_input_channels", 0) > 0]
+        except Exception:
+            inputs = None
+
+        invalid_device = False
+        if self.device is not None:
+            try:
+                sd.query_devices(self.device, "input")
+            except Exception:
+                invalid_device = True
+
+        if invalid_device or inputs == []:
+            return "No microphone found. Connect a microphone or select a valid input device."
+        if any(k in lower for k in ("exclusive mode", "audclnt_e_device_in_use", "audclnt_e_exclusive_mode_not_allowed")):
+            return "Microphone is in use by another application (exclusive mode). Close the other app or disable exclusive mode in Windows Sound settings."
+        if any(k in lower for k in ("sample rate", "samplerate", "invalid sample rate", "unsupported sample rate")):
+            return "Sample rate not supported by this device. Try a different microphone or change the Windows input format."
+        return f"General audio error: {msg}"
 
     def _audio_callback(self, indata, frames, time_info, status):
         """内部音频回调 - 已加入动态增益逻辑"""
@@ -166,14 +197,26 @@ class VoiceSession:
         
         self.stream_obj = _recognizer.create_stream()
         self.is_recording = True
-        
-        self.audio_stream = sd.InputStream(
-            channels=1,
-            samplerate=16000,
-            dtype='float32',
-            callback=self._audio_callback
-        )
-        self.audio_stream.start()
+
+        try:
+            self.audio_stream = sd.InputStream(
+                channels=1,
+                samplerate=16000,
+                device=self.device,
+                dtype='float32',
+                callback=self._audio_callback
+            )
+            self.audio_stream.start()
+        except Exception as exc:
+            self.is_recording = False
+            self.stream_obj = None
+            if self.audio_stream is not None:
+                try:
+                    self.audio_stream.close()
+                except Exception:
+                    pass
+                self.audio_stream = None
+            raise RuntimeError(self._describe_audio_error(exc)) from exc
         # print("🎤 录音已开始...")
 
     def stop(self):
@@ -189,9 +232,11 @@ class VoiceSession:
         
         # 1. 停止音频流
         if self.audio_stream:
-            self.audio_stream.stop()
-            self.audio_stream.close()
-            self.audio_stream = None
+            try:
+                self.audio_stream.stop()
+            finally:
+                self.audio_stream.close()
+                self.audio_stream = None
         
         # 2. 强制获取最终结果
         final_result = _recognizer.get_result(self.stream_obj)
@@ -219,19 +264,24 @@ class VoiceSession:
 # 全局变量用于保存当前的 Session，防止被 GC 回收
 _current_session = None
 
-def start_recording():
+def start_recording(device=None):
     """
     UI 按下时调用。
     初始化并开始录音。
     """
-    global _current_session
+    global _current_session, _last_error
+    _last_error = ""
     try:
-        _current_session = VoiceSession()
+        _current_session = VoiceSession(device=device)
         _current_session.start()
         return True
     except Exception as e:
-        # print(f"❌ 启动录音失败：{e}")
+        _last_error = str(e)
         return False
+
+
+def get_last_recording_error():
+    return _last_error
 
 def stop_and_get_result():
     """
