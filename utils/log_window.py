@@ -1,16 +1,17 @@
-# log_window.py
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QTextEdit, QPushButton, QHBoxLayout
 )
 from PySide6.QtCore import Qt, Signal
 
+from utils.i18n import tr
+
 
 class LogWindow(QWidget):
-    closed = Signal()  # 👈 新增：窗口关闭时发出信号
+    closed = Signal()
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("🔊 语音监听日志")
+        self.setWindowTitle(tr("window_title_log"))
         self.resize(500, 300)
         self.setWindowFlags(Qt.Window)
 
@@ -21,7 +22,6 @@ class LogWindow(QWidget):
         self.text_edit.setReadOnly(True)
         self.text_edit.setStyleSheet("""
             QTextEdit {
-                background-color: #f8f9fa;
                 font-family: Consolas, Courier, monospace;
                 font-size: 10pt;
             }
@@ -29,7 +29,7 @@ class LogWindow(QWidget):
         layout.addWidget(self.text_edit)
 
         button_layout = QHBoxLayout()
-        clear_btn = QPushButton("清空日志")
+        clear_btn = QPushButton(f"\U0001F5D1 {tr('btn_clear_log')}")
         clear_btn.clicked.connect(self.clear_log)
         button_layout.addWidget(clear_btn)
         button_layout.addStretch()
@@ -45,5 +45,5 @@ class LogWindow(QWidget):
         self.text_edit.clear()
 
     def closeEvent(self, event):
-        self.closed.emit()  # 👈 关键：关闭时通知主窗口
+        self.closed.emit()
         event.accept()
